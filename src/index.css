@@ -82,15 +82,6 @@ pre.diff .del { background: color-mix(in srgb, var(--cycle) 18%, transparent); }
 
 
 /* 🛠 AI 수정 요청 프롬프트 */
-.fix-open { margin: 10px 0 4px; }
-.fix { margin: 10px 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--code-bg); }
-.fix h3 { margin-top: 0; }
-.fix textarea { display: block; width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; resize: vertical; }
-.fix fieldset { border: 1px solid var(--border); border-radius: 6px; margin: 6px 0; padding: 4px 8px; }
-.fix fieldset label { display: block; font-size: 12px; word-break: break-all; }
-.fix .tokens { margin: 8px 0; }
-.fix .btn { margin-right: 6px; }
-.fix pre { max-height: 300px; overflow: auto; }
 .roles.files button { font-family: var(--mono); font-size: 12px; }
 
 /* 🐞 오류로 파일 찾기 */
@@ -98,3 +89,13 @@ pre.diff .del { background: color-mix(in srgb, var(--cycle) 18%, transparent); }
 .bug textarea { display: block; width: 100%; margin-bottom: 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--code-bg); color: var(--text); font: 12px var(--mono); resize: vertical; }
 .bug-files { margin: 4px 0 0; padding-left: 20px; }
 .bug-files button { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; font: 12px var(--mono); margin-right: 6px; }
+.sec { border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 12px; }
+.sec-list { list-style: none; padding: 0; margin: 6px 0 0; }
+.sec-list li { border-left: 3px solid var(--risk); padding: 4px 0 4px 10px; margin-bottom: 8px; }
+.sec-list li.high { border-left-color: var(--cycle); }
+.sec-list .tag { background: var(--risk); }
+.sec-list .high .tag { background: var(--cycle); }
+.sec-list p { margin: 2px 0; font-size: 12px; }
+.sec-list .fix-tip { color: var(--text); }
+.sec-badge { position: absolute; bottom: -9px; right: 6px; background: var(--risk); color: var(--on-color); font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 8px; }
+.sec-badge.high { background: var(--cycle); }

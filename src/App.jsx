@@ -4,7 +4,8 @@ import '@xyflow/react/dist/style.css'
 import { analyze, layout, readAliases, labelOf, CODE_EXT, IGNORED, NODE_W, NODE_H } from './analyze.js'
 import { compareVersions, lineDiff } from './diff.js'
 import { demoFiles } from './demo.js'
-import { buildFixPrompt, estimateTokens, findFilesInError, neighbors, wholeProjectTokens } from './prompt.js'
+import { findFilesInError } from './errors.js'
+import { securityCheck } from './security.js'
 
 const RISK_TAG = { cycle: '순환', impact: '영향 큼', big: '큰 파일', unused: '사용 안 됨', exports: '안 쓰는 export' }
 const DIFF_TAG = { added: '새 파일', changed: '변경됨' }
@@ -16,6 +17,7 @@ function FileNode({ data }) {
     <div className={cls.filter(Boolean).join(' ')} title={data.role && `🤖 ${data.role}`}>
       <Handle type="target" position={Position.Left} />
       {n.risks.length > 0 && <span className="risk-badge" title={n.risks.map((r) => r.text).join('\n')}>⚠ {n.risks.length}</span>}
+      {data.sec && <span className={'sec-badge ' + data.sec[0].level} title={data.sec.map((s) => s.title).join('\n')}>🔒 {data.sec.length}</span>}
       {DIFF_TAG[data.diff] && <span className={'diff-badge ' + data.diff}>{DIFF_TAG[data.diff]}</span>}
       <b>{labelOf(n.id)}</b> {n.jsx && '⚛'}
       <small>{n.id}</small>
@@ -48,10 +50,14 @@ const nodeTypes = {
 }
 
 
-// Reads a picked folder into { files: { path: code }, aliases, git }.
+// Reads a picked folder into { files: { path: code }, aliases, git, env, gitignore }.
 // git holds the raw .git files (not read yet) when the folder is a repository, else null.
+// env lists .env file paths only (their secrets are never read); gitignore is the top .gitignore text, or null.
 async function readFolder(fileList) {
   const rel = (f) => f.webkitRelativePath.split('/').slice(1).join('/')
+  const env = fileList.filter((f) => /^\.env(\.[\w.-]+)?$/.test(f.name) && !IGNORED.test(f.webkitRelativePath)).map(rel)
+  const ignoreFile = fileList.find((f) => /^[^/]+\/\.gitignore$/.test(f.webkitRelativePath))
+  const gitignore = ignoreFile ? await ignoreFile.text() : null
   const gitFiles = Object.fromEntries(fileList.filter((f) => rel(f).startsWith('.git/')).map((f) => [rel(f), f]))
   const config = fileList.find((f) => /^[^/]+\/(tsconfig|jsconfig)\.json$/.test(f.webkitRelativePath))
   const aliases = config ? readAliases(await config.text()) : undefined
@@ -59,7 +65,7 @@ async function readFolder(fileList) {
   // shortcut: whole files are read into memory, fine for typical student/side projects; stream or use a worker for huge repos.
   // CRLF -> LF so a Windows checkout does not look "changed" against the commits git stores with LF.
   const entries = await Promise.all(list.map(async (f) => [rel(f), (await f.text()).replace(/\r\n/g, '\n')]))
-  return { files: Object.fromEntries(entries), aliases, git: '.git/HEAD' in gitFiles ? gitFiles : null }
+  return { files: Object.fromEntries(entries), aliases, git: '.git/HEAD' in gitFiles ? gitFiles : null, env, gitignore }
 }
 
 export default function App() {
@@ -86,6 +92,9 @@ export default function App() {
 
   const graph = useMemo(() => project && analyze(project.files, project.aliases), [project])
   const baseGraph = useMemo(() => base && analyze(base.files, base.aliases), [base])
+  // project carries env/gitignore when it is the picked folder; a commit or the demo has neither.
+  const security = useMemo(() => graph && securityCheck(project.files, graph, project), [graph, project])
+  const secByFile = useMemo(() => Object.groupBy(security ?? [], (s) => s.file), [security])
   const diff = useMemo(() => graph && baseGraph && compareVersions(base.files, files, baseGraph, graph), [graph, baseGraph, base, files])
   const hasTree = graph && Object.keys(graph.tree.nodes).length > 0
   const g = graph && (view === 'tree' && hasTree ? graph.tree : graph) // what the canvas shows
@@ -152,7 +161,7 @@ export default function App() {
       // In compare mode, untouched files fade so the changes stand out.
       const dim = related ? !related.has(n.id) : d === 'same'
       // A clicked file and every file it is directly linked to get the same highlight (related is built around the selection).
-      const data = { [tree ? 'comp' : 'file']: n, diff: d, selected: !!selected && !!related?.has(n.id), dim, role: fileRoles?.[tree ? n.file : n.id] }
+      const data = { [tree ? 'comp' : 'file']: n, diff: d, selected: !!selected && !!related?.has(n.id), dim, role: fileRoles?.[tree ? n.file : n.id], sec: !tree && secByFile[n.id] }
       // Sizes are given up front: these objects are rebuilt on every hover, and React Flow forgets measured sizes
       // of rebuilt nodes, which emptied the minimap and broke off-screen culling.
       return { id: n.id, type: tree ? 'comp' : 'file', position: lay.pos[n.id], initialWidth: NODE_W, initialHeight: NODE_H, data }
@@ -166,7 +175,7 @@ export default function App() {
       data: { text: tree ? `다른 컴포넌트를 그리지도, 그려지지도 않는 컴포넌트 (${isolatedCount}개)` : `다른 파일과 import 관계가 없는 파일 (${isolatedCount}개)` },
     })
     return list
-  }, [g, graph, lay, selected, related, isolatedCount, diff, roles, fileRoles])
+  }, [g, graph, lay, selected, related, isolatedCount, diff, roles, fileRoles, secByFile])
   // Panning stops a margin past the graph's edges, so a fast drag can't throw the whole graph off screen.
   const extent = useMemo(() => {
     if (!nodes.length) return undefined
@@ -323,12 +332,18 @@ export default function App() {
                     <button className="btn primary" disabled={!bugText.trim()} onClick={() => setBug({ text: bugText.trim(), found: findFilesInError(bugText, Object.keys(files)) })}>관련 파일 찾기</button>
                     {bug && (bug.found.length ? (
                       <>
-                        <p className="note">오류에 나온 파일 {bug.found.length}개 (위에 있을수록 오류가 난 곳에 가까워요). 누르면 이 오류가 적힌 수정 요청 프롬프트가 열립니다.</p>
+                        <p className="note">오류에 나온 파일 {bug.found.length}개 (위에 있을수록 오류가 난 곳에 가까워요). 누르면 그 파일과 연결된 파일을 그래프에서 보여 줍니다.</p>
                         <ol className="bug-files">{bug.found.map((f, i) => (
                           <li key={f}><button onClick={() => pickFile(f)}>{f}</button>{i === 0 && <span className="tag" style={{ background: 'var(--cycle)' }}>가장 유력</span>}</li>
                         ))}</ol>
                       </>
                     ) : <p className="note">오류 메시지에서 이 프로젝트의 파일 경로를 찾지 못했어요. 파일 이름과 줄 번호가 나오는 스택 트레이스 전체를 붙여 넣어 보세요.</p>)}
+                  </section>
+                  <section className="sec">
+                    <h2>🔒 배포 전 보안 점검</h2>
+                    <p className="note">API 키 노출처럼 자주 하는 실수를 규칙으로 찾습니다. 찾지 못했다고 안전이 보장되지는 않아요.</p>
+                    {security.length ? <SecurityList items={security} onPick={pickFile} />
+                      : <p>✅ 규칙에 걸린 위험이 없습니다.{!project.env && ' (.env와 .gitignore 검사는 폴더를 열었을 때만 합니다)'}</p>}
                   </section>
                   <section className="ai">
                     <h2>🤖 AI 설명</h2>
@@ -383,7 +398,7 @@ export default function App() {
                   <span>{sel.lines}줄 · 의존하는 파일 {sel.impact}개</span>
                   {fileRoles?.[sel.id] && <p className="summary">🤖 {fileRoles[sel.id]}</p>}
                   {sel.risks.length > 0 && <><h3>⚠ 위험</h3><ul className="risks">{sel.risks.map((r) => <li key={r.kind}>{r.text}</li>)}</ul></>}
-                  <FixPrompt key={sel.id} files={files} graph={graph} id={sel.id} bug={bug?.found.includes(sel.id) ? bug : null} />
+                  {secByFile[sel.id] && <><h3>🔒 보안 점검</h3><SecurityList items={secByFile[sel.id]} /></>}
                   <h3>export</h3>
                   <p>{sel.exports.join(', ') || '없음'}</p>
                   <h3>이 파일을 import 하는 곳 (수정하면 영향받음)</h3>
@@ -417,49 +432,20 @@ function DiffView({ a, b }) {
   return <pre className="diff">{lines.map((l, i) => <div key={i} className={'line ' + { '+': 'add', '-': 'del', ' ': '', '!': '' }[l.type]}>{l.type} {l.text}</div>)}</pre>
 }
 
-// "AI에게 수정 요청하기": a prompt with only this file and the files next to it, plus how many tokens that saves.
-// bug ({ text, found }): opened from "오류로 파일 찾기", so the error is filled in and the other files it names are ticked.
-function FixPrompt({ files, graph, id, bug }) {
-  const { uses, usedBy } = useMemo(() => neighbors(graph, id), [graph, id])
-  const fromError = (bug?.found ?? []).filter((f) => f !== id && !uses.includes(f) && !usedBy.includes(f))
-  const [open, setOpen] = useState(!!bug)
-  const [problem, setProblem] = useState(bug?.text ?? '')
-  // What this file uses is usually needed to fix it; so are the other files the stack trace passes through.
-  const [include, setInclude] = useState(() => new Set([...uses, ...(bug?.found ?? []).filter((f) => f !== id)]))
-  const [copied, setCopied] = useState(false)
-  const whole = useMemo(() => wholeProjectTokens(files), [files])
-  const prompt = useMemo(() => open && buildFixPrompt({ files, graph, id, include: [...include], problem }), [open, files, graph, id, include, problem])
-  if (!open) return <button className="btn primary fix-open" onClick={() => setOpen(true)}>🛠 AI 수정 요청 프롬프트 만들기</button>
-
-  const tokens = estimateTokens(prompt)
-  const toggle = (f) => setInclude((s) => { const t = new Set(s); t.has(f) ? t.delete(f) : t.add(f); return t })
-  const pick = (title, ids) => ids.length > 0 && (
-    <fieldset>
-      <legend>{title}</legend>
-      {ids.map((f) => <label key={f}><input type="checkbox" checked={include.has(f)} onChange={() => toggle(f)} /> {f}</label>)}
-    </fieldset>
-  )
-  async function copy() {
-    try { await navigator.clipboard.writeText(prompt); setCopied(true) }
-    catch { alert('복사하지 못했습니다. 아래 미리보기에서 직접 선택해 복사하세요.') }
-  }
+// Security findings; onPick (list view only) jumps to the file.
+function SecurityList({ items, onPick }) {
   return (
-    <section className="fix">
-      <h3>🛠 AI 수정 요청 프롬프트</h3>
-      <label>오류 메시지나 이상한 동작
-        <textarea rows={3} value={problem} onChange={(e) => { setProblem(e.target.value); setCopied(false) }}
-          placeholder="예: 버튼을 누르면 TypeError: Cannot read properties of undefined (reading 'map')" />
-      </label>
-      <p className="note">함께 보낼 파일을 고르세요. 이 파일({id})은 항상 들어갑니다.</p>
-      {pick('이 파일이 import 하는 파일', uses)}
-      {pick('이 파일을 import 하는 파일 (수정하면 영향받음)', usedBy)}
-      {pick('오류 메시지에 나온 다른 파일', fromError)}
-      <p className="tokens">전체 코드를 보내면 약 <b>{whole.toLocaleString()}</b> 토큰 → 이 프롬프트는 약 <b>{tokens.toLocaleString()}</b> 토큰
-        {whole > tokens && <> (<b>{Math.round((1 - tokens / whole) * 100)}%</b> 절약)</>}</p>
-      <button className="btn primary" onClick={copy}>{copied ? '✅ 복사됨' : '프롬프트 복사'}</button>
-      <button className="btn" onClick={() => setOpen(false)}>닫기</button>
-      <details><summary>미리보기</summary><pre>{prompt}</pre></details>
-    </section>
+    <ul className="sec-list">{items.map((s, i) => (
+      <li key={i} className={s.level}>
+        <span className="tag">{s.level === 'high' ? '위험' : '확인 필요'}</span> <b>{s.title}</b>
+        {/* .env findings have no line and no box in the graph, so they are plain text */}
+        {onPick && (s.line ? <> — <button className="link" onClick={() => onPick(s.file)}>{s.file}:{s.line}</button></> : <> — {s.file}</>)}
+        {!onPick && s.line && <small className="note"> ({s.line}번째 줄)</small>}
+        {s.more > 0 && <small className="note"> 외 {s.more}곳</small>}
+        <p>{s.why}</p>
+        <p className="fix-tip">👉 {s.fix}</p>
+      </li>
+    ))}</ul>
   )
 }
 
